@@ -43,6 +43,7 @@ constexpr int kHudSurfaceHeight =
 constexpr int kScreenMargin = 12;
 constexpr qint64 kRecordingWarningDurationMs = 3000;
 constexpr qint64 kRecordingWarningSlideMs = 300;
+constexpr qint64 kReplaySavedDurationMs = 3000;
 constexpr qint64 kFpsHoldMs = 2000;
 constexpr double kFpsSmoothingAlpha = 0.45;
 
@@ -507,6 +508,8 @@ void ClatashaHudWindow::loadSettings()
                     QStringLiteral("hud/recordingVisibilityWarnings"),
                     true)
             .toBool();
+    showOnStartup_ =
+        settings.value(QStringLiteral("hud/showOnStartup"), true).toBool();
 }
 
 void ClatashaHudWindow::saveSettings() const
@@ -522,6 +525,7 @@ void ClatashaHudWindow::saveSettings() const
     settings.setValue(
         QStringLiteral("hud/recordingVisibilityWarnings"),
         recordingVisibilityWarningsEnabled_);
+    settings.setValue(QStringLiteral("hud/showOnStartup"), showOnStartup_);
     settings.sync();
 }
 
@@ -1387,6 +1391,25 @@ QString ClatashaHudWindow::recordingPath() const
     return (path && *path) ? QString::fromUtf8(path) : QDir::homePath();
 }
 
+qint64 ClatashaHudWindow::replayLimitMs() const
+{
+    config_t *config = obs_frontend_get_profile_config();
+    if (!config)
+        return 0;
+
+    const char *mode = config_get_string(config, "Output", "Mode");
+    const char *section =
+        (mode && std::strcmp(mode, "Advanced") == 0) ? "AdvOut" : "SimpleOutput";
+
+    return config_get_int(config, section, "RecRBTime") * 1000;
+}
+
+void ClatashaHudWindow::showReplaySaved()
+{
+    replaySavedClock_.start();
+    update();
+}
+
 QString ClatashaHudWindow::diskSpaceText() const
 {
     QStorageInfo storage(recordingPath());
@@ -1403,10 +1426,16 @@ void ClatashaHudWindow::refresh()
     streamingActive_ = obs_frontend_streaming_active();
     replayBufferActive_ = obs_frontend_replay_buffer_active();
 
-    if (replayBufferActive_)
+    if (replayBufferActive_) {
         replayShimmerTicks_ = (replayShimmerTicks_ + 1) % 1000000;
-    else
+        if (!replayTimer_.isValid()) {
+            replayTimer_.start();
+            replayLimitMs_ = replayLimitMs();
+        }
+    } else {
         replayShimmerTicks_ = 0;
+        replayTimer_.invalidate();
+    }
 
     const bool sessionActive = recordingActive_ || streamingActive_;
 
@@ -1666,6 +1695,18 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
     p.setPen(QColor(205, 209, 212));
     p.setFont(QFont(QStringLiteral("Segoe UI"), 8, QFont::Normal));
     p.drawText(QRect(23, 29, 69, 14), Qt::AlignCenter, timerText_);
+
+    if (replayBufferActive_ && replayTimer_.isValid()) {
+        const qint64 elapsed = replayTimer_.elapsed();
+        const qint64 buffered =
+            replayLimitMs_ > 0 ? std::min(elapsed, replayLimitMs_) : elapsed;
+
+        p.setPen(QColor(255, 205, 55));
+        p.setFont(QFont(QStringLiteral("Segoe UI"), 7, QFont::Normal));
+        p.drawText(QRect(23, 39, 69, 11), Qt::AlignCenter,
+                   QStringLiteral("RB %1").arg(formatElapsed(buffered)));
+    }
+
     const QPointF spinnerCenter(110.0, 24.0);
     const QRectF spinnerRect(spinnerCenter.x() - 9.0, spinnerCenter.y() - 9.0, 18.0, 18.0);
 
@@ -1720,6 +1761,17 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
         p.drawEllipse(QPointF(136.7, glintY), 0.85, 0.85);
 
         p.restore();
+    }
+
+    if (replaySavedClock_.isValid() &&
+        replaySavedClock_.elapsed() < kReplaySavedDurationMs) {
+        const int angle =
+            static_cast<int>(replaySavedClock_.elapsed() / 5 % 360);
+        p.setPen(QPen(QColor(255, 214, 10), 1.6, Qt::SolidLine, Qt::RoundCap));
+        p.setBrush(Qt::NoBrush);
+        p.drawArc(QRectF(126.2, 20.4, 17.6, 17.6),
+                  (90 - angle) * 16,
+                  -255 * 16);
     }
 
     if (!logo_.isNull()) {
