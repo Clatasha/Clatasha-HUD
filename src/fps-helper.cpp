@@ -12,7 +12,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -881,7 +883,54 @@ std::string RendererTagForProcess(DWORD pid)
     return {};
 }
 
-void WriteStateFile(const std::wstring &path)
+constexpr LONG kStateMax = 65536;
+
+struct StateShared {
+    volatile LONG seq;
+    LONG len;
+    char data[kStateMax];
+};
+
+DWORD gStateParentPid = 0;
+HANDLE gStateMapping = nullptr;
+StateShared *gState = nullptr;
+
+void AppendF(std::string &out, const char *fmt, ...)
+{
+    char buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    const int n = std::vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    if (n > 0)
+        out.append(buf, std::min<size_t>(n, sizeof(buf) - 1));
+}
+
+void PublishState(const std::string &out)
+{
+    if (!gState) {
+        wchar_t name[96] = {};
+        swprintf_s(name, L"Local\\ClatashaHUD_FpsState_%lu", gStateParentPid);
+        gStateMapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, name);
+        if (!gStateMapping)
+            return;
+        gState = static_cast<StateShared *>(MapViewOfFile(
+            gStateMapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(StateShared)));
+        if (!gState) {
+            CloseHandle(gStateMapping);
+            gStateMapping = nullptr;
+            return;
+        }
+    }
+
+    const LONG len = static_cast<LONG>(std::min<size_t>(out.size(), kStateMax));
+    InterlockedIncrement(&gState->seq);
+    std::memcpy(gState->data, out.data(), len);
+    gState->len = len;
+    InterlockedIncrement(&gState->seq);
+}
+
+void WriteStateFile()
 {
     const ULONGLONG now = GetTickCount64();
 
@@ -953,12 +1002,8 @@ void WriteStateFile(const std::wstring &path)
         }
     }
 
-    const std::wstring tmpPath = path + L".tmp";
-    FILE *fp = nullptr;
-    if (_wfopen_s(&fp, tmpPath.c_str(), L"wb") != 0 || !fp)
-        return;
-
-    std::fprintf(fp, "# pid,fps,renderer,fullscreen,ogl_hook,ogl_mask,ogl_draw,ogl_draws,ogl_render,ogl_stage,ogl_fps_tx,ogl_fps_rx,ogl_obs_tx,ogl_obs_rx,ogl_timer_tx,ogl_timer_rx,ogl_audio_tx,ogl_audio_rx,ogl_status_tx,ogl_status_rx,obs_hook_preexisting\n");
+    std::string out;
+    AppendF(out, "# pid,fps,renderer,fullscreen,ogl_hook,ogl_mask,ogl_draw,ogl_draws,ogl_render,ogl_stage,ogl_fps_tx,ogl_fps_rx,ogl_obs_tx,ogl_obs_rx,ogl_timer_tx,ogl_timer_rx,ogl_audio_tx,ogl_audio_rx,ogl_status_tx,ogl_status_rx,obs_hook_preexisting\n");
 
     int obsHookPreexisting = -1;
     const auto orderIt =
@@ -1002,8 +1047,7 @@ void WriteStateFile(const std::wstring &path)
 
         if (bestFps > 0.0) {
             if (pid == foregroundPid && !foregroundRenderer.empty()) {
-                std::fprintf(
-                    fp,
+                AppendF(out,
                     "%lu,%.3f,%s,%d,%s,%ld,%d,%llu,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%d\n",
                     pid,
                     bestFps,
@@ -1028,7 +1072,7 @@ void WriteStateFile(const std::wstring &path)
                     obsHookPreexisting);
                 foregroundWritten = true;
             } else {
-                std::fprintf(fp, "%lu,%.3f\n", pid, bestFps);
+                AppendF(out, "%lu,%.3f\n", pid, bestFps);
             }
         }
     }
@@ -1039,8 +1083,7 @@ void WriteStateFile(const std::wstring &path)
     if (foregroundPid != 0 &&
         !foregroundRenderer.empty() &&
         !foregroundWritten) {
-        std::fprintf(
-            fp,
+        AppendF(out,
             "%lu,%.3f,%s,%d,%s,%ld,%d,%llu,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%d\n",
             foregroundPid,
             openGlSample.validFps ? openGlSample.fps : 0.0,
@@ -1065,11 +1108,7 @@ void WriteStateFile(const std::wstring &path)
             obsHookPreexisting);
     }
 
-    std::fclose(fp);
-
-    MoveFileExW(tmpPath.c_str(),
-                path.c_str(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    PublishState(out);
 }
 
 } // namespace
@@ -1081,6 +1120,7 @@ int wmain(int argc, wchar_t **argv)
 
     const std::wstring statePath = argv[1];
     const DWORD parentPid = static_cast<DWORD>(_wtoi(argv[2]));
+    gStateParentPid = parentPid;
 
     {
         wchar_t eventName[96] = {};
@@ -1124,7 +1164,7 @@ int wmain(int argc, wchar_t **argv)
         if (parent && WaitForSingleObject(parent, 0) != WAIT_TIMEOUT)
             break;
 
-        WriteStateFile(statePath);
+        WriteStateFile();
         Sleep(kSampleMs);
     }
 

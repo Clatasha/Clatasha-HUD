@@ -82,7 +82,9 @@ private:
     bool fpsHelperStarted_ = false;
     int fpsHelperRestartAttempts_ = 0;
     int fpsHelperStableChecks_ = 0;
-    qint64 lastFpsStateMtimeMs_ = 0;
+    void *fpsStateMapping_ = nullptr;
+    void *fpsStateView_ = nullptr;
+    long lastFpsStateSeq_ = 0;
     qint64 lastValidGameFpsMs_ = -1;
 
     obs_volmeter_t *desktopMeter_ = nullptr;

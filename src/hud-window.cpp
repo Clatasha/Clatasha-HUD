@@ -6,11 +6,13 @@
 #include <util/config-file.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
 
+#include <QBuffer>
 #include <QByteArray>
 
 #include <QDir>
@@ -558,6 +560,18 @@ QString ClatashaHudWindow::fpsStateFilePath() const
     return result;
 }
 
+#ifdef Q_OS_WIN
+namespace {
+constexpr LONG kFpsStateMax = 65536;
+
+struct FpsStateShared {
+    volatile LONG seq;
+    LONG len;
+    char data[kFpsStateMax];
+};
+} // namespace
+#endif
+
 void ClatashaHudWindow::stopFpsHelper()
 {
 #ifdef Q_OS_WIN
@@ -569,6 +583,14 @@ void ClatashaHudWindow::stopFpsHelper()
         }
         CloseHandle(process);
         fpsHelperHandle_ = 0;
+    }
+    if (fpsStateView_) {
+        UnmapViewOfFile(fpsStateView_);
+        fpsStateView_ = nullptr;
+    }
+    if (fpsStateMapping_) {
+        CloseHandle(static_cast<HANDLE>(fpsStateMapping_));
+        fpsStateMapping_ = nullptr;
     }
 #endif
     fpsHelperStarted_ = false;
@@ -605,6 +627,25 @@ void ClatashaHudWindow::startFpsHelper()
     QDir().mkpath(QFileInfo(statePath).absolutePath());
     QFile::remove(statePath);
 
+    if (!fpsStateMapping_) {
+        wchar_t mappingName[96] = {};
+        swprintf_s(mappingName, L"Local\\ClatashaHUD_FpsState_%lu",
+                   GetCurrentProcessId());
+        fpsStateMapping_ = CreateFileMappingW(
+            INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+            sizeof(FpsStateShared), mappingName);
+        if (fpsStateMapping_)
+            fpsStateView_ = MapViewOfFile(
+                static_cast<HANDLE>(fpsStateMapping_),
+                FILE_MAP_READ, 0, 0, sizeof(FpsStateShared));
+        if (!fpsStateView_) {
+            blog(LOG_WARNING,
+                 "[Clatasha HUD] Could not create FPS state mapping: %lu",
+                 GetLastError());
+            return;
+        }
+    }
+
     const QString parameters =
         QStringLiteral("\"%1\" %2")
             .arg(QDir::toNativeSeparators(statePath))
@@ -631,7 +672,7 @@ void ClatashaHudWindow::startFpsHelper()
 
     fpsHelperHandle_ = reinterpret_cast<quintptr>(info.hProcess);
     fpsHelperStarted_ = true;
-    lastFpsStateMtimeMs_ = 0;
+    lastFpsStateSeq_ = 0;
     blog(LOG_INFO, "[Clatasha HUD] Direct ETW FPS helper started elevated");
 #endif
 }
@@ -719,31 +760,40 @@ void ClatashaHudWindow::readFpsState()
         }
     };
 
-    const QString path = fpsStateFilePath();
-    if (path.isEmpty()) {
+#ifdef Q_OS_WIN
+    const auto *shared = static_cast<const FpsStateShared *>(fpsStateView_);
+    if (!shared) {
         expireIfStale();
         return;
     }
 
-    QFileInfo info(path);
-    if (!info.exists()) {
+    const LONG seqBefore = shared->seq;
+    if ((seqBefore & 1) || seqBefore == lastFpsStateSeq_) {
         expireIfStale();
         return;
     }
 
-    const qint64 modified = info.lastModified().toMSecsSinceEpoch();
-    if (modified == lastFpsStateMtimeMs_) {
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const LONG len = std::clamp<LONG>(shared->len, 0, kFpsStateMax);
+    QByteArray data(shared->data, len);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (shared->seq != seqBefore) {
         expireIfStale();
         return;
     }
 
-    lastFpsStateMtimeMs_ = modified;
+    lastFpsStateSeq_ = seqBefore;
 
-    QFile file(path);
+    QBuffer file(&data);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         expireIfStale();
         return;
     }
+#else
+    expireIfStale();
+    return;
+    QBuffer file;
+#endif
 
     bool found = false;
     bool targetRowFound = false;
