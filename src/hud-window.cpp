@@ -44,7 +44,7 @@ constexpr int kScreenMargin = 12;
 constexpr qint64 kRecordingWarningDurationMs = 3000;
 constexpr qint64 kRecordingWarningSlideMs = 300;
 constexpr qint64 kReplaySavedDurationMs = 3000;
-constexpr double kReplayIconShiftX = -3.0;
+constexpr double kReplayIconShiftX = -2.0;
 constexpr qint64 kFpsHoldMs = 2000;
 constexpr double kFpsSmoothingAlpha = 0.45;
 
@@ -1704,7 +1704,7 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
 
         p.setPen(QColor(255, 205, 55));
         p.setFont(QFont(QStringLiteral("Segoe UI"), 6, QFont::Normal));
-        p.drawText(QRect(23, 37, 69, 10), Qt::AlignCenter,
+        p.drawText(QRect(23, 38, 69, 10), Qt::AlignCenter,
                    formatElapsed(buffered));
     }
 

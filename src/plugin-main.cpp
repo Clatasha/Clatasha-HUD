@@ -972,6 +972,25 @@ void saveReplaySettings()
     settings.sync();
 }
 
+void tryRestartReplayBuffer(int attempt)
+{
+    if (!g_replayAutoRestart || g_frontendExiting ||
+        obs_frontend_replay_buffer_active())
+        return;
+
+    if (attempt >= 20) {
+        blog(LOG_WARNING,
+             "[Clatasha HUD] Replay Buffer auto-restart gave up after %d attempts",
+             attempt);
+        return;
+    }
+
+    obs_frontend_replay_buffer_start();
+    QTimer::singleShot(250, [attempt]() {
+        tryRestartReplayBuffer(attempt + 1);
+    });
+}
+
 QString currentHudVersion()
 {
     return QString::fromLatin1(kClatashaHudVersion);
@@ -6308,10 +6327,8 @@ static void on_frontend_event(enum obs_frontend_event event, void *)
     case OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED:
         if (g_replayRestartPending) {
             g_replayRestartPending = false;
-            QTimer::singleShot(0, []() {
-                if (g_replayAutoRestart && !g_frontendExiting &&
-                    !obs_frontend_replay_buffer_active())
-                    obs_frontend_replay_buffer_start();
+            QTimer::singleShot(250, []() {
+                tryRestartReplayBuffer(0);
             });
         }
         break;
