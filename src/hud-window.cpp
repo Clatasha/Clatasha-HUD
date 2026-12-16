@@ -38,7 +38,7 @@
 
 namespace {
 constexpr int kHudWidth = 145;
-constexpr int kHudHeight = 50;
+constexpr int kHudHeight = 51;
 constexpr int kRecordingWarningHeight = 28;
 constexpr int kHudSurfaceHeight =
     kHudHeight + kRecordingWarningHeight;
@@ -1693,13 +1693,14 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
     p.setPen(QPen(QColor(100, 109, 116, borderAlpha), 1.0));
     p.drawPath(panel);
 
-    drawSegmentedMeter(p, 5, 5, 3, 29, desktopLevel_.load(std::memory_order_relaxed));
-    drawSegmentedMeter(p, 17, 5, 3, 29, micLevel_.load(std::memory_order_relaxed));
+    drawSegmentedMeter(p, 5, 6, 3, 29, desktopLevel_.load(std::memory_order_relaxed));
+    drawSegmentedMeter(p, 17, 6, 3, 29, micLevel_.load(std::memory_order_relaxed));
 
     // Tiny source-identification icons under the audio meters:
     // monitor for Desktop Audio, microphone for Mic/Aux.
     p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
+    p.translate(0.0, 1.0);
     p.setPen(QPen(QColor(174, 181, 187), 0.85));
     p.setBrush(Qt::NoBrush);
 
@@ -1745,7 +1746,7 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
 
     p.setPen(QColor(205, 209, 212));
     p.setFont(QFont(QStringLiteral("Segoe UI"), 8, QFont::Normal));
-    p.drawText(QRect(23, 27, 69, 14), Qt::AlignCenter, timerText_);
+    p.drawText(QRect(23, 28, 69, 14), Qt::AlignCenter, timerText_);
 
     if (replayBufferActive_ && replayTimer_.isValid()) {
         const qint64 elapsed = replayTimer_.elapsed();
@@ -1753,8 +1754,8 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
             replayLimitMs_ > 0 ? std::min(elapsed, replayLimitMs_) : elapsed;
 
         p.setPen(QColor(255, 205, 55));
-        p.setFont(QFont(QStringLiteral("Segoe UI"), 6, QFont::Normal));
-        p.drawText(QRect(23, 38, 69, 10), Qt::AlignCenter,
+        p.setFont(QFont(QStringLiteral("Segoe UI"), 7, QFont::Normal));
+        p.drawText(QRect(23, 40, 69, 10), Qt::AlignCenter,
                    formatElapsed(buffered));
     }
 
@@ -1775,7 +1776,7 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
 
     p.setPen(QColor(165, 171, 176));
     p.setFont(QFont(QStringLiteral("Segoe UI"), 7, QFont::Normal));
-    p.drawText(QRect(94, 37, 38, 11), Qt::AlignCenter, diskText_);
+    p.drawText(QRect(94, 38, 38, 11), Qt::AlignCenter, diskText_);
 
     // Replay Buffer indicator. The bolt is hidden while Replay Buffer is off
     // and uses a soft electric shimmer while it is armed.
