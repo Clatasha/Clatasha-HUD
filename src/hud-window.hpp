@@ -32,6 +32,7 @@ public:
     void setRecordingVisibilityWarningsEnabled(bool enabled);
     void setShowOnStartup(bool show) { showOnStartup_ = show; }
     void showReplaySaved();
+    void resetReplayTimer() { replayTimer_.invalidate(); }
     void positionHud();
     void saveSettings() const;
 

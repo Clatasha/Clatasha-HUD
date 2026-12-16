@@ -44,6 +44,7 @@ constexpr int kScreenMargin = 12;
 constexpr qint64 kRecordingWarningDurationMs = 3000;
 constexpr qint64 kRecordingWarningSlideMs = 300;
 constexpr qint64 kReplaySavedDurationMs = 3000;
+constexpr double kReplayIconShiftX = -3.0;
 constexpr qint64 kFpsHoldMs = 2000;
 constexpr double kFpsSmoothingAlpha = 0.45;
 
@@ -1694,7 +1695,7 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
 
     p.setPen(QColor(205, 209, 212));
     p.setFont(QFont(QStringLiteral("Segoe UI"), 8, QFont::Normal));
-    p.drawText(QRect(23, 29, 69, 14), Qt::AlignCenter, timerText_);
+    p.drawText(QRect(23, 27, 69, 14), Qt::AlignCenter, timerText_);
 
     if (replayBufferActive_ && replayTimer_.isValid()) {
         const qint64 elapsed = replayTimer_.elapsed();
@@ -1702,9 +1703,9 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
             replayLimitMs_ > 0 ? std::min(elapsed, replayLimitMs_) : elapsed;
 
         p.setPen(QColor(255, 205, 55));
-        p.setFont(QFont(QStringLiteral("Segoe UI"), 7, QFont::Normal));
-        p.drawText(QRect(23, 39, 69, 11), Qt::AlignCenter,
-                   QStringLiteral("RB %1").arg(formatElapsed(buffered)));
+        p.setFont(QFont(QStringLiteral("Segoe UI"), 6, QFont::Normal));
+        p.drawText(QRect(23, 37, 69, 10), Qt::AlignCenter,
+                   formatElapsed(buffered));
     }
 
     const QPointF spinnerCenter(110.0, 24.0);
@@ -1735,6 +1736,7 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
 
         p.save();
         p.setRenderHint(QPainter::Antialiasing, true);
+        p.translate(kReplayIconShiftX, 0.0);
 
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(255, 204, 64, glowAlpha));
@@ -1767,11 +1769,14 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
         replaySavedClock_.elapsed() < kReplaySavedDurationMs) {
         const int angle =
             static_cast<int>(replaySavedClock_.elapsed() / 5 % 360);
+        p.save();
+        p.translate(kReplayIconShiftX, 0.0);
         p.setPen(QPen(QColor(255, 214, 10), 1.6, Qt::SolidLine, Qt::RoundCap));
         p.setBrush(Qt::NoBrush);
         p.drawArc(QRectF(126.2, 20.4, 17.6, 17.6),
                   (90 - angle) * 16,
                   -255 * 16);
+        p.restore();
     }
 
     if (!logo_.isNull()) {
