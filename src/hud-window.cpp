@@ -47,8 +47,6 @@ constexpr qint64 kRecordingWarningDurationMs = 3000;
 constexpr qint64 kRecordingWarningSlideMs = 300;
 constexpr qint64 kReplaySavedDurationMs = 3000;
 constexpr double kReplayIconShiftX = -2.0;
-constexpr double kMonitorIconShiftX = 0.6;
-constexpr double kMicIconShiftX = 1.5;
 constexpr qint64 kFpsHoldMs = 2000;
 constexpr double kFpsSmoothingAlpha = 0.45;
 
@@ -1707,21 +1705,15 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
     p.setBrush(Qt::NoBrush);
 
     // Desktop monitor icon, deliberately separated from the microphone.
-    p.save();
-    p.translate(kMonitorIconShiftX, 0.0);
     p.drawRoundedRect(QRectF(2.5, 37.5, 7.0, 5.0), 0.8, 0.8);
     p.drawLine(QPointF(6.0, 42.5), QPointF(6.0, 44.5));
     p.drawLine(QPointF(4.0, 44.5), QPointF(8.0, 44.5));
-    p.restore();
 
     // Microphone icon.
-    p.save();
-    p.translate(kMicIconShiftX, 0.0);
     p.drawRoundedRect(QRectF(15.2, 37.2, 3.6, 5.8), 1.8, 1.8);
     p.drawArc(QRectF(14.3, 39.6, 5.4, 4.8), 180 * 16, 180 * 16);
     p.drawLine(QPointF(17.0, 44.3), QPointF(17.0, 46.0));
     p.drawLine(QPointF(15.3, 46.0), QPointF(18.7, 46.0));
-    p.restore();
     p.restore();
 
     const bool sessionActive = recordingActive_ || streamingActive_;
