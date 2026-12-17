@@ -172,7 +172,7 @@ bool IsFullscreenWindow(HWND hwnd)
 }
 
 constexpr int kHudWidth = 145;
-constexpr int kHudHeight = 51;
+constexpr int kHudHeight = 52;
 constexpr int kRecordingWarningHeight = 28;
 constexpr int kHudFrameHeight =
     kHudHeight + kRecordingWarningHeight;
