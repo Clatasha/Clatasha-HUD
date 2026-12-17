@@ -23,7 +23,7 @@ constexpr std::uint32_t kFrameMagic = 0x52464843; // CHFR
 constexpr std::uint32_t kFrameVersion = 3;
 
 constexpr int kHudWidth = 145;
-constexpr int kHudHeight = 50;
+constexpr int kHudHeight = 52;
 constexpr int kRecordingWarningHeight = 28;
 constexpr int kHudFrameHeight =
     kHudHeight + kRecordingWarningHeight;

@@ -88,6 +88,8 @@ static ClatashaInputHudWindow *g_inputHud = nullptr;
 static QAction *g_toolsAction = nullptr;
 static QAction *g_settingsAction = nullptr;
 static QTimer *g_hudWatchdog = nullptr;
+static bool g_replayAutoRestart = false;
+static bool g_replayRestartPending = false;
 static bool g_hudWantedVisible = true;
 static bool g_frontendExiting = false;
 static bool g_browserHudOverlaysWantedVisible = true;
@@ -946,6 +948,47 @@ QString settingsFilePath()
     const QString result = QString::fromUtf8(path);
     bfree(path);
     return result;
+}
+
+void loadReplaySettings()
+{
+    const QString path = settingsFilePath();
+    if (path.isEmpty())
+        return;
+
+    QSettings settings(path, QSettings::IniFormat);
+    g_replayAutoRestart =
+        settings.value(QStringLiteral("replay/autoRestart"), false).toBool();
+}
+
+void saveReplaySettings()
+{
+    const QString path = settingsFilePath();
+    if (path.isEmpty())
+        return;
+
+    QSettings settings(path, QSettings::IniFormat);
+    settings.setValue(QStringLiteral("replay/autoRestart"), g_replayAutoRestart);
+    settings.sync();
+}
+
+void tryRestartReplayBuffer(int attempt)
+{
+    if (!g_replayAutoRestart || g_frontendExiting ||
+        obs_frontend_replay_buffer_active())
+        return;
+
+    if (attempt >= 20) {
+        blog(LOG_WARNING,
+             "[Clatasha HUD] Replay Buffer auto-restart gave up after %d attempts",
+             attempt);
+        return;
+    }
+
+    obs_frontend_replay_buffer_start();
+    QTimer::singleShot(250, [attempt]() {
+        tryRestartReplayBuffer(attempt + 1);
+    });
 }
 
 QString currentHudVersion()
@@ -3804,6 +3847,12 @@ static void show_settings()
         QStringLiteral("Recording warning"),
         recordingWarnings);
 
+    auto *showOnStartup = new QCheckBox(
+        QStringLiteral("Show HUD when OBS starts"),
+        hudTab);
+    showOnStartup->setChecked(g_hud->showOnStartup());
+    hudForm->addRow(QStringLiteral("Startup"), showOnStartup);
+
     auto *hudInfo = new QLabel(
         QStringLiteral("The desktop-audio meter now uses a small monitor icon and Mic/Aux uses a microphone icon."),
         hudTab);
@@ -4422,6 +4471,29 @@ static void show_settings()
 
     advancedLayout->addWidget(
         inputHudCard);
+
+    auto *additionalCard =
+        new QGroupBox(QStringLiteral("Additional"), advancedPage);
+    auto *additionalLayout = new QVBoxLayout(additionalCard);
+
+    auto *replayAutoRestart = new QCheckBox(
+        QStringLiteral("Replay Buffer Auto-Restart"),
+        additionalCard);
+    replayAutoRestart->setChecked(g_replayAutoRestart);
+
+    auto *replayAutoRestartNote = new QLabel(
+        QStringLiteral(
+            "After every saved replay, the Replay Buffer is stopped and started "
+            "again, so the next saved file only contains footage recorded after "
+            "the previous save. The buffer starts empty again, so the replay "
+            "timer restarts as well."),
+        additionalCard);
+    replayAutoRestartNote->setWordWrap(true);
+    replayAutoRestartNote->setProperty("accentNote", true);
+
+    additionalLayout->addWidget(replayAutoRestart);
+    additionalLayout->addWidget(replayAutoRestartNote);
+    advancedLayout->addWidget(additionalCard);
     advancedLayout->addStretch();
 
     QObject::connect(
@@ -6029,6 +6101,7 @@ static void show_settings()
         saveHudHotkeys();
         g_hud->setRecordingVisibilityWarningsEnabled(
             recordingWarnings->isChecked());
+        g_hud->setShowOnStartup(showOnStartup->isChecked());
         g_hud->saveSettings();
 
         if (g_inputHud) {
@@ -6057,6 +6130,8 @@ static void show_settings()
         }
 
         saveOverlayConfigs(overlayConfigs);
+        g_replayAutoRestart = replayAutoRestart->isChecked();
+        saveReplaySettings();
 #ifdef Q_OS_WIN
         g_keepGameBorderlessApplied =
             keepBorderless->isChecked();
@@ -6210,12 +6285,16 @@ static void on_frontend_event(enum obs_frontend_event event, void *)
 {
     switch (event) {
     case OBS_FRONTEND_EVENT_FINISHED_LOADING:
-        setHudWantedVisible(true);
         ensure_hud();
+        setHudWantedVisible(g_hud->showOnStartup());
         enforceGameCaptureHudExclusion();
         updateDisplayCaptureSafeMode();
-        g_hud->show();
-        g_hud->positionHud();
+        if (g_hudWantedVisible) {
+            g_hud->show();
+            g_hud->positionHud();
+        } else {
+            g_hud->hide();
+        }
         QTimer::singleShot(5000, []() {
             if (!g_frontendExiting)
                 checkForClatashaHudUpdate();
@@ -6233,6 +6312,31 @@ static void on_frontend_event(enum obs_frontend_event event, void *)
                     applyInputHudVideoSource();
                 });
         }
+        break;
+
+    case OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED:
+        if (g_hud)
+            g_hud->showReplaySaved();
+        if (g_replayAutoRestart && !g_replayRestartPending &&
+            obs_frontend_replay_buffer_active()) {
+            g_replayRestartPending = true;
+            obs_frontend_replay_buffer_stop();
+        }
+        break;
+
+    case OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED:
+        if (g_replayRestartPending) {
+            g_replayRestartPending = false;
+            QTimer::singleShot(250, []() {
+                tryRestartReplayBuffer(0);
+            });
+        }
+        break;
+
+    case OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED:
+        g_replayRestartPending = false;
+        if (g_hud)
+            g_hud->resetReplayTimer();
         break;
 
     case OBS_FRONTEND_EVENT_SCENE_CHANGED:
@@ -6316,6 +6420,7 @@ bool obs_module_load(void)
     }
 #endif
     loadGameWindowSettings();
+    loadReplaySettings();
     loadCachedUpdateCheck();
 
     obs_register_source(
