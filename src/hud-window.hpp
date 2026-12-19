@@ -24,11 +24,15 @@ public:
     {
         return recordingVisibilityWarningsEnabled_;
     }
+    bool showOnStartup() const { return showOnStartup_; }
     const QPixmap &logoPixmap() const { return logo_; }
 
     void setOpacityPercent(int value);
     void setLocation(const QString &location);
     void setRecordingVisibilityWarningsEnabled(bool enabled);
+    void setShowOnStartup(bool show) { showOnStartup_ = show; }
+    void showReplaySaved();
+    void resetReplayTimer() { replayTimer_.invalidate(); }
     void positionHud();
     void saveSettings() const;
 
@@ -52,6 +56,7 @@ private:
     int recordingVisibilityWarningHeight() const;
     QString fpsStateFilePath() const;
     QString recordingPath() const;
+    qint64 replayLimitMs() const;
     QString diskSpaceText() const;
     QString settingsFilePath() const;
 
@@ -68,13 +73,18 @@ private:
 
     QTimer refreshTimer_;
     QElapsedTimer sessionTimer_;
+    QElapsedTimer replayTimer_;
+    QElapsedTimer replaySavedClock_;
+    qint64 replayLimitMs_ = 0;
     QElapsedTimer gameFpsClock_;
     QElapsedTimer recordingWarningClock_;
     quintptr fpsHelperHandle_ = 0;
     bool fpsHelperStarted_ = false;
     int fpsHelperRestartAttempts_ = 0;
     int fpsHelperStableChecks_ = 0;
-    qint64 lastFpsStateMtimeMs_ = 0;
+    void *fpsStateMapping_ = nullptr;
+    void *fpsStateView_ = nullptr;
+    long lastFpsStateSeq_ = 0;
     qint64 lastValidGameFpsMs_ = -1;
 
     obs_volmeter_t *desktopMeter_ = nullptr;
@@ -130,6 +140,7 @@ private:
     int opacityPercent_ = 50;
     QString location_ = QStringLiteral("top-right");
     bool recordingVisibilityWarningsEnabled_ = true;
+    bool showOnStartup_ = true;
     bool hudRenderPathKnown_ = false;
     bool fullscreenHudActive_ = false;
     bool recordingWarningRecorded_ = false;

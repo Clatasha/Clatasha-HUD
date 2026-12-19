@@ -18,7 +18,7 @@ The plugin runs inside OBS Studio. It does not require a separate Python process
 
 ### Compact local HUD
 
-- 145 × 50 frameless, always-on-top, click-through HUD.
+- 145 × 52 frameless, always-on-top, click-through HUD.
 - Actual foreground game/application FPS through the Clatasha DXGI ETW helper.
 - OBS renderer FPS shown beside the game FPS.
 - Game FPS is blue while idle and red while recording or streaming.
@@ -26,6 +26,9 @@ The plugin runs inside OBS Studio. It does not require a separate Python process
 - Recording/streaming session timer.
 - Recording-drive free-space display.
 - Recording/streaming activity spinner.
+- Replay Buffer status bolt. A yellow ring spins around it for three seconds after a replay is saved, so you know the save went through.
+- Yellow Replay Buffer timer showing how long the buffer has been running. It stops at the maximum replay time set in OBS, once the oldest footage starts being overwritten.
+- Optional **Show HUD when OBS starts** setting in Clatasha HUD Settings. Turn it off if OBS launches with Windows and you only want the HUD when you ask for it.
 - Adjustable HUD opacity and corner placement.
 - Visibility watchdog that restores the main HUD if Windows unexpectedly hides or drops its topmost state.
 - Windows capture-exclusion request for local HUD windows where supported.
@@ -71,6 +74,16 @@ Enable the Input HUD in Clatasha HUD Settings → Advanced, choose its keys and 
 
 Assign **Show/Hide Input HUD** in Clatasha HUD Settings → Hotkeys or OBS Settings → Hotkeys. This shortcut toggles the input display in the selected output mode and starts unassigned. It preserves the OBS source's placement when toggled.
 
+### Replay Buffer Auto-Restart
+
+Enable **Replay Buffer Auto-Restart** in Clatasha HUD Settings → Advanced → Additional. It is off by default.
+
+When enabled, the Replay Buffer is stopped and started again after every saved replay, as soon as the file has finished writing. The next saved replay then contains only footage recorded after the previous save, instead of overlapping it.
+
+- The buffer starts empty after each restart, so a replay saved right afterwards is short, and nothing is buffered during the brief restart.
+- Stopping the Replay Buffer yourself never triggers a restart.
+- If OBS refuses the start, Clatasha HUD retries for about five seconds and then logs a warning.
+
 ### Game display mode compatibility
 
 Clatasha HUD uses Windows desktop overlay windows for the local status HUD, Input HUD, and browser HUD overlays.
@@ -85,14 +98,14 @@ The fullscreen status HUD support does not extend to Input HUD or browser HUD ov
 
 ## Game FPS backend
 
-Game/application FPS is collected by `clatasha-fps-helper.exe` using the Windows DXGI ETW provider and injected OpenGL/Direct3D 11 present hooks. The helper is launched elevated because starting the ETW session normally requires suitable Windows tracing permissions.
+Game/application FPS is collected by `clatasha-fps-helper.exe` using the Windows DXGI ETW provider and injected OpenGL/Direct3D 11 present hooks. The helper is launched elevated because starting the ETW session normally requires suitable Windows tracing permissions. It passes its samples to the HUD through a named shared-memory block, so nothing is written to disk while it runs.
 
 Current limitations:
 
 - Unsupported rendering paths, including some Vulkan titles, may show `--`.
 - The current target is the non-OBS foreground process.
 - A UAC prompt may appear when the helper starts.
-- The game FPS display intentionally holds the last valid sample briefly to prevent flicker during short ETW/state-file gaps.
+- The game FPS display intentionally holds the last valid sample briefly to prevent flicker during short ETW sampling gaps.
 
 ## Requirements
 

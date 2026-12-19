@@ -6,11 +6,13 @@
 #include <util/config-file.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
 
+#include <QBuffer>
 #include <QByteArray>
 
 #include <QDir>
@@ -36,13 +38,15 @@
 
 namespace {
 constexpr int kHudWidth = 145;
-constexpr int kHudHeight = 50;
+constexpr int kHudHeight = 52;
 constexpr int kRecordingWarningHeight = 28;
 constexpr int kHudSurfaceHeight =
     kHudHeight + kRecordingWarningHeight;
 constexpr int kScreenMargin = 12;
 constexpr qint64 kRecordingWarningDurationMs = 3000;
 constexpr qint64 kRecordingWarningSlideMs = 300;
+constexpr qint64 kReplaySavedDurationMs = 3000;
+constexpr double kReplayIconShiftX = -2.0;
 constexpr qint64 kFpsHoldMs = 2000;
 constexpr double kFpsSmoothingAlpha = 0.45;
 
@@ -507,6 +511,8 @@ void ClatashaHudWindow::loadSettings()
                     QStringLiteral("hud/recordingVisibilityWarnings"),
                     true)
             .toBool();
+    showOnStartup_ =
+        settings.value(QStringLiteral("hud/showOnStartup"), true).toBool();
 }
 
 void ClatashaHudWindow::saveSettings() const
@@ -522,6 +528,7 @@ void ClatashaHudWindow::saveSettings() const
     settings.setValue(
         QStringLiteral("hud/recordingVisibilityWarnings"),
         recordingVisibilityWarningsEnabled_);
+    settings.setValue(QStringLiteral("hud/showOnStartup"), showOnStartup_);
     settings.sync();
 }
 
@@ -553,6 +560,18 @@ QString ClatashaHudWindow::fpsStateFilePath() const
     return result;
 }
 
+#ifdef Q_OS_WIN
+namespace {
+constexpr LONG kFpsStateMax = 65536;
+
+struct FpsStateShared {
+    volatile LONG seq;
+    LONG len;
+    char data[kFpsStateMax];
+};
+} // namespace
+#endif
+
 void ClatashaHudWindow::stopFpsHelper()
 {
 #ifdef Q_OS_WIN
@@ -564,6 +583,14 @@ void ClatashaHudWindow::stopFpsHelper()
         }
         CloseHandle(process);
         fpsHelperHandle_ = 0;
+    }
+    if (fpsStateView_) {
+        UnmapViewOfFile(fpsStateView_);
+        fpsStateView_ = nullptr;
+    }
+    if (fpsStateMapping_) {
+        CloseHandle(static_cast<HANDLE>(fpsStateMapping_));
+        fpsStateMapping_ = nullptr;
     }
 #endif
     fpsHelperStarted_ = false;
@@ -600,6 +627,25 @@ void ClatashaHudWindow::startFpsHelper()
     QDir().mkpath(QFileInfo(statePath).absolutePath());
     QFile::remove(statePath);
 
+    if (!fpsStateMapping_) {
+        wchar_t mappingName[96] = {};
+        swprintf_s(mappingName, L"Local\\ClatashaHUD_FpsState_%lu",
+                   GetCurrentProcessId());
+        fpsStateMapping_ = CreateFileMappingW(
+            INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+            sizeof(FpsStateShared), mappingName);
+        if (fpsStateMapping_)
+            fpsStateView_ = MapViewOfFile(
+                static_cast<HANDLE>(fpsStateMapping_),
+                FILE_MAP_READ, 0, 0, sizeof(FpsStateShared));
+        if (!fpsStateView_) {
+            blog(LOG_WARNING,
+                 "[Clatasha HUD] Could not create FPS state mapping: %lu",
+                 GetLastError());
+            return;
+        }
+    }
+
     const QString parameters =
         QStringLiteral("\"%1\" %2")
             .arg(QDir::toNativeSeparators(statePath))
@@ -626,7 +672,7 @@ void ClatashaHudWindow::startFpsHelper()
 
     fpsHelperHandle_ = reinterpret_cast<quintptr>(info.hProcess);
     fpsHelperStarted_ = true;
-    lastFpsStateMtimeMs_ = 0;
+    lastFpsStateSeq_ = 0;
     blog(LOG_INFO, "[Clatasha HUD] Direct ETW FPS helper started elevated");
 #endif
 }
@@ -714,31 +760,40 @@ void ClatashaHudWindow::readFpsState()
         }
     };
 
-    const QString path = fpsStateFilePath();
-    if (path.isEmpty()) {
+#ifdef Q_OS_WIN
+    const auto *shared = static_cast<const FpsStateShared *>(fpsStateView_);
+    if (!shared) {
         expireIfStale();
         return;
     }
 
-    QFileInfo info(path);
-    if (!info.exists()) {
+    const LONG seqBefore = shared->seq;
+    if ((seqBefore & 1) || seqBefore == lastFpsStateSeq_) {
         expireIfStale();
         return;
     }
 
-    const qint64 modified = info.lastModified().toMSecsSinceEpoch();
-    if (modified == lastFpsStateMtimeMs_) {
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const LONG len = std::clamp<LONG>(shared->len, 0, kFpsStateMax);
+    QByteArray data(shared->data, len);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (shared->seq != seqBefore) {
         expireIfStale();
         return;
     }
 
-    lastFpsStateMtimeMs_ = modified;
+    lastFpsStateSeq_ = seqBefore;
 
-    QFile file(path);
+    QBuffer file(&data);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         expireIfStale();
         return;
     }
+#else
+    expireIfStale();
+    return;
+    QBuffer file;
+#endif
 
     bool found = false;
     bool targetRowFound = false;
@@ -1387,6 +1442,25 @@ QString ClatashaHudWindow::recordingPath() const
     return (path && *path) ? QString::fromUtf8(path) : QDir::homePath();
 }
 
+qint64 ClatashaHudWindow::replayLimitMs() const
+{
+    config_t *config = obs_frontend_get_profile_config();
+    if (!config)
+        return 0;
+
+    const char *mode = config_get_string(config, "Output", "Mode");
+    const char *section =
+        (mode && std::strcmp(mode, "Advanced") == 0) ? "AdvOut" : "SimpleOutput";
+
+    return config_get_int(config, section, "RecRBTime") * 1000;
+}
+
+void ClatashaHudWindow::showReplaySaved()
+{
+    replaySavedClock_.start();
+    update();
+}
+
 QString ClatashaHudWindow::diskSpaceText() const
 {
     QStorageInfo storage(recordingPath());
@@ -1403,10 +1477,16 @@ void ClatashaHudWindow::refresh()
     streamingActive_ = obs_frontend_streaming_active();
     replayBufferActive_ = obs_frontend_replay_buffer_active();
 
-    if (replayBufferActive_)
+    if (replayBufferActive_) {
         replayShimmerTicks_ = (replayShimmerTicks_ + 1) % 1000000;
-    else
+        if (!replayTimer_.isValid()) {
+            replayTimer_.start();
+            replayLimitMs_ = replayLimitMs();
+        }
+    } else {
         replayShimmerTicks_ = 0;
+        replayTimer_.invalidate();
+    }
 
     const bool sessionActive = recordingActive_ || streamingActive_;
 
@@ -1613,13 +1693,14 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
     p.setPen(QPen(QColor(100, 109, 116, borderAlpha), 1.0));
     p.drawPath(panel);
 
-    drawSegmentedMeter(p, 5, 5, 3, 29, desktopLevel_.load(std::memory_order_relaxed));
-    drawSegmentedMeter(p, 17, 5, 3, 29, micLevel_.load(std::memory_order_relaxed));
+    drawSegmentedMeter(p, 5, 7, 3, 29, desktopLevel_.load(std::memory_order_relaxed));
+    drawSegmentedMeter(p, 17, 7, 3, 29, micLevel_.load(std::memory_order_relaxed));
 
     // Tiny source-identification icons under the audio meters:
     // monitor for Desktop Audio, microphone for Mic/Aux.
     p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
+    p.translate(0.0, 2.0);
     p.setPen(QPen(QColor(174, 181, 187), 0.85));
     p.setBrush(Qt::NoBrush);
 
@@ -1665,7 +1746,19 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
 
     p.setPen(QColor(205, 209, 212));
     p.setFont(QFont(QStringLiteral("Segoe UI"), 8, QFont::Normal));
-    p.drawText(QRect(23, 29, 69, 14), Qt::AlignCenter, timerText_);
+    p.drawText(QRect(23, 28, 69, 14), Qt::AlignCenter, timerText_);
+
+    if (replayBufferActive_ && replayTimer_.isValid()) {
+        const qint64 elapsed = replayTimer_.elapsed();
+        const qint64 buffered =
+            replayLimitMs_ > 0 ? std::min(elapsed, replayLimitMs_) : elapsed;
+
+        p.setPen(QColor(255, 205, 55));
+        p.setFont(QFont(QStringLiteral("Segoe UI"), 7, QFont::Normal));
+        p.drawText(QRect(23, 40, 69, 10), Qt::AlignCenter,
+                   formatElapsed(buffered));
+    }
+
     const QPointF spinnerCenter(110.0, 24.0);
     const QRectF spinnerRect(spinnerCenter.x() - 9.0, spinnerCenter.y() - 9.0, 18.0, 18.0);
 
@@ -1683,7 +1776,7 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
 
     p.setPen(QColor(165, 171, 176));
     p.setFont(QFont(QStringLiteral("Segoe UI"), 7, QFont::Normal));
-    p.drawText(QRect(94, 37, 38, 11), Qt::AlignCenter, diskText_);
+    p.drawText(QRect(94, 39, 38, 11), Qt::AlignCenter, diskText_);
 
     // Replay Buffer indicator. The bolt is hidden while Replay Buffer is off
     // and uses a soft electric shimmer while it is armed.
@@ -1694,6 +1787,7 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
 
         p.save();
         p.setRenderHint(QPainter::Antialiasing, true);
+        p.translate(kReplayIconShiftX, 0.0);
 
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(255, 204, 64, glowAlpha));
@@ -1719,6 +1813,20 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
         p.setBrush(QColor(255, 255, 255, 150 + static_cast<int>(90.0 * wave)));
         p.drawEllipse(QPointF(136.7, glintY), 0.85, 0.85);
 
+        p.restore();
+    }
+
+    if (replaySavedClock_.isValid() &&
+        replaySavedClock_.elapsed() < kReplaySavedDurationMs) {
+        const int angle =
+            static_cast<int>(replaySavedClock_.elapsed() / 5 % 360);
+        p.save();
+        p.translate(kReplayIconShiftX, 0.0);
+        p.setPen(QPen(QColor(255, 214, 10), 1.6, Qt::SolidLine, Qt::RoundCap));
+        p.setBrush(Qt::NoBrush);
+        p.drawArc(QRectF(126.2, 20.4, 17.6, 17.6),
+                  (90 - angle) * 16,
+                  -255 * 16);
         p.restore();
     }
 
