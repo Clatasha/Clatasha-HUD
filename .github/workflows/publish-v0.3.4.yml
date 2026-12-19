@@ -1,0 +1,113 @@
+name: Publish Clatasha HUD v0.3.4
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/publish-v0.3.4.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v4
+
+      - name: Verify version
+        shell: pwsh
+        run: |
+          $spec = Get-Content buildspec.json -Raw | ConvertFrom-Json
+          if ($spec.version -ne '0.3.4') {
+            throw "Expected version 0.3.4, found $($spec.version)"
+          }
+
+      - name: Configure
+        run: cmake --preset windows-x64
+
+      - name: Build
+        run: cmake --build --preset windows-x64
+
+      - name: Install staging files
+        run: cmake --install build_x64 --config RelWithDebInfo --prefix package
+
+      - name: Create OBS installation package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pluginRoot = 'package/clatasha-hud'
+          $dist = 'dist'
+          New-Item -ItemType Directory -Force "$dist/obs-plugins/64bit" | Out-Null
+          New-Item -ItemType Directory -Force "$dist/data/obs-plugins/clatasha-hud/locale" | Out-Null
+
+          Copy-Item "$pluginRoot/bin/64bit/clatasha-hud.dll" "$dist/obs-plugins/64bit/clatasha-hud.dll"
+          Copy-Item "$pluginRoot/data/clatasha-fps-helper.exe" "$dist/data/obs-plugins/clatasha-hud/clatasha-fps-helper.exe"
+          Copy-Item "$pluginRoot/data/clatasha-opengl-present-hook.dll" "$dist/data/obs-plugins/clatasha-hud/clatasha-opengl-present-hook.dll"
+          Copy-Item "$pluginRoot/data/clatasha-d3d11-present-hook.dll" "$dist/data/obs-plugins/clatasha-hud/clatasha-d3d11-present-hook.dll"
+          Copy-Item "$pluginRoot/data/locale/en-US.ini" "$dist/data/obs-plugins/clatasha-hud/locale/en-US.ini"
+
+          $required = @(
+            "$dist/obs-plugins/64bit/clatasha-hud.dll",
+            "$dist/data/obs-plugins/clatasha-hud/clatasha-fps-helper.exe",
+            "$dist/data/obs-plugins/clatasha-hud/clatasha-opengl-present-hook.dll",
+            "$dist/data/obs-plugins/clatasha-hud/clatasha-d3d11-present-hook.dll",
+            "$dist/data/obs-plugins/clatasha-hud/locale/en-US.ini"
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path $file)) { throw "Missing packaged file: $file" }
+          }
+
+          Compress-Archive -Path "$dist/*" -DestinationPath 'Clatasha-HUD-OBS-0.3.4-Windows-x64.zip' -Force
+
+      - name: Write release notes
+        shell: pwsh
+        run: |
+          @'
+          ## Clatasha HUD 0.3.4
+          
+          This community-contributed update expands Replay Buffer controls, adds a startup visibility option, and improves the FPS helper’s communication with the HUD.
+          
+          ### New features
+          - **Startup visibility:** choose whether the HUD appears automatically when OBS starts.
+          - **Replay saved confirmation:** a yellow ring animates around the Replay Buffer bolt for three seconds after OBS finishes saving a replay.
+          - **Replay Buffer timer:** shows elapsed buffer time up to the configured maximum replay duration.
+          - **Replay Buffer Auto-Restart:** optional setting under Clatasha HUD Settings → Advanced → Additional (off by default). Restarts the buffer after each completed save to avoid overlapping footage.
+          
+          ### Improvements
+          - Updated compact HUD layout (145 × 52), with adjusted timers, audio meters, icons and disk-space text.
+          - Replaced continuous FPS state-file writes with named shared memory, reducing disk activity from the FPS helper.
+          - Updated the OpenGL and Direct3D 11 present hooks to match the new HUD dimensions.
+          
+          ### Important notes
+          - Auto-Restart briefly interrupts buffering and starts with an empty buffer; a replay saved immediately afterward may be short.
+          - FPS availability still depends on the game/rendering path. Some games can still show `--`.
+          
+          ### Community contribution
+          Special thanks to **@MahdiMz80** for implementing these improvements in [PR #8](https://github.com/Clatasha/Clatasha-HUD/pull/8), addressing [issue #6](https://github.com/Clatasha/Clatasha-HUD/issues/6). We appreciate your contribution!
+          
+          ### Requirements
+          - Windows 10 or Windows 11 x64.
+          - OBS Studio with Browser Source/obs-browser installed and enabled for browser overlays.
+          - Built using the existing OBS dependency set pinned to OBS 31.1.1; project development/testing has used OBS Studio 32.2.2.
+          
+          ### Installation
+          1. Close OBS Studio.
+          2. Extract **Clatasha-HUD-OBS-0.3.4-Windows-x64.zip** directly into the OBS installation directory (normally `C:\Program Files\obs-studio`).
+          3. Replace the existing Clatasha HUD files and restart OBS.
+          4. Open Clatasha HUD from the **Tools** menu.
+          
+          The desktop HUD is capture-excluded where supported. The injected fullscreen status HUD can appear in recordings and streams.
+          '@ | Set-Content -Path 'release-notes.md' -Encoding UTF8
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 'v0.3.4' 'Clatasha-HUD-OBS-0.3.4-Windows-x64.zip#Windows x64 OBS installation package' `
+            --repo '${{ github.repository }}' `
+            --target '${{ github.sha }}' `
+            --title 'Clatasha HUD - OBS Status Overlay 0.3.4' `
+            --notes-file 'release-notes.md' `
+            --latest
