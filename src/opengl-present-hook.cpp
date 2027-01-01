@@ -26,6 +26,8 @@
 #include <string>
 #include <vector>
 
+#include "hud-frame-layout.hpp"
+
 namespace {
 
 constexpr std::uint32_t kSharedMagic = 0x4C474F43; // "COGL"
@@ -171,37 +173,17 @@ bool IsFullscreenWindow(HWND hwnd)
            bottomRight.y >= screen.bottom - tolerance;
 }
 
-constexpr int kHudWidth = 145;
-constexpr int kHudHeight = 52;
-constexpr int kRecordingWarningHeight = 28;
-constexpr int kHudFrameHeight =
-    kHudHeight + kRecordingWarningHeight;
+using namespace ClatashaHudFrame;
 constexpr int kHudMargin = 12;
-
-constexpr std::uint32_t kHudFrameMagic = 0x52464843; // CHFR
-constexpr std::uint32_t kHudFrameVersion = 3;
 constexpr int kHudFrameStride = kHudWidth * 4;
-constexpr int kHudFrameBytes =
-    kHudFrameStride * kHudFrameHeight;
-
-struct alignas(8) HudFrameShared {
-    std::uint32_t magic;
-    std::uint32_t version;
-    std::uint32_t pid;
-    std::uint32_t width;
-    std::uint32_t height;
-    std::uint32_t stride;
-    volatile LONG sequence;
-    volatile LONG activeIndex;
-    std::uint8_t pixels[2][kHudFrameBytes];
-};
 
 HANDLE g_frameMapping = nullptr;
 HudFrameShared *g_frameShared = nullptr;
 LONG g_lastFrameSequence = -1;
 bool g_usingSharedHudFrame = false;
+FrameSize g_frameSize{kHudWidth, kHudFrameHeight};
 std::vector<std::uint8_t> g_sharedFrameScratch(
-    static_cast<size_t>(kHudFrameBytes));
+    static_cast<size_t>(kHudMaxFrameBytes));
 constexpr int kFpsPatchX = 22;
 constexpr int kFpsPatchY = 0;
 constexpr int kFpsPatchWidth = 53;
@@ -1858,7 +1840,7 @@ bool CreateHudTexture()
         return false;
 
     glBindTexture(GL_TEXTURE_2D, g_hudTexture);
-    // The HUD is uploaded and drawn at its exact native 145x50 size.
+    // The HUD is uploaded and drawn at its selected native size.
     // Point sampling prevents the compositor from softening text/edges.
     glTexParameteri(
         GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -1870,31 +1852,22 @@ bool CreateHudTexture()
         GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
-    // The texture reserves the extra transparent warning strip used by
-    // shared Qt frames. Legacy OGL fallback content remains 145x50 at the top.
+    // Preallocate the maximum texture. The legacy fallback occupies its
+    // top-left 145x52 region; shared frames use the selected native size.
     std::vector<std::uint8_t> initialPixels(
-        static_cast<size_t>(
-            kHudFrameBytes),
-        0);
-    for (int y = 0;
-         y < kHudHeight;
-         ++y) {
-        std::memcpy(
-            initialPixels.data() +
-                static_cast<size_t>(y) *
-                    kHudFrameStride,
-            g_hudPixels.data() +
-                static_cast<size_t>(y) *
-                    kHudFrameStride,
-            kHudFrameStride);
+        static_cast<size_t>(kHudMaxFrameBytes), 0);
+    for (int y = 0; y < kHudHeight; ++y) {
+        std::memcpy(initialPixels.data() + static_cast<size_t>(y) * kHudMaxWidth * 4,
+                    g_hudPixels.data() + static_cast<size_t>(y) * kHudFrameStride,
+                    kHudFrameStride);
     }
 
     glTexImage2D(
         GL_TEXTURE_2D,
         0,
         GL_RGBA,
-        kHudWidth,
-        kHudFrameHeight,
+        kHudMaxWidth,
+        kHudMaxFrameHeight,
         0,
         GL_RGBA,
         GL_UNSIGNED_BYTE,
@@ -2718,43 +2691,10 @@ bool UpdateSharedHudFrameTexture()
         return false;
     }
 
-    const LONG sequenceBefore =
-        InterlockedCompareExchange(
-            &g_frameShared->sequence,
-            0,
-            0);
-    if (sequenceBefore <= 0 ||
-        (sequenceBefore & 1) != 0) {
-        return g_usingSharedHudFrame;
-    }
-
-    if (sequenceBefore ==
-            g_lastFrameSequence &&
-        g_usingSharedHudFrame) {
-        return true;
-    }
-
-    const LONG activeIndex =
-        InterlockedCompareExchange(
-            &g_frameShared->activeIndex,
-            0,
-            0) &
-        1;
-
-    std::memcpy(
-        g_sharedFrameScratch.data(),
-        g_frameShared->pixels[activeIndex],
-        kHudFrameBytes);
-
-    MemoryBarrier();
-
-    const LONG sequenceAfter =
-        InterlockedCompareExchange(
-            &g_frameShared->sequence,
-            0,
-            0);
-    if (sequenceAfter != sequenceBefore ||
-        (sequenceAfter & 1) != 0) {
+    FrameSize nextSize{};
+    LONG nextSequence = 0;
+    if (!ReadHudFrame(g_frameShared, g_lastFrameSequence,
+                      g_sharedFrameScratch.data(), nextSize, nextSequence)) {
         return g_usingSharedHudFrame;
     }
 
@@ -2778,8 +2718,8 @@ bool UpdateSharedHudFrameTexture()
         0,
         0,
         0,
-        kHudWidth,
-        kHudFrameHeight,
+        nextSize.width,
+        nextSize.height,
         GL_RGBA,
         GL_UNSIGNED_BYTE,
         g_sharedFrameScratch.data());
@@ -2791,8 +2731,8 @@ bool UpdateSharedHudFrameTexture()
         GL_TEXTURE_2D,
         static_cast<GLuint>(oldTexture));
 
-    g_lastFrameSequence =
-        sequenceAfter;
+    g_frameSize = nextSize;
+    g_lastFrameSequence = nextSequence;
     g_usingSharedHudFrame =
         true;
     return true;
@@ -2854,6 +2794,7 @@ bool EnsureModernHudRenderer()
     g_hudSampler = -1;
     g_lastFrameSequence = -1;
     g_usingSharedHudFrame = false;
+    g_frameSize = {kHudWidth, kHudFrameHeight};
 
     if (!LoadModernGl() ||
         !CreateHudProgram() ||
@@ -3014,19 +2955,13 @@ void DrawStaticHud(HDC dc)
         }
     }
 
-    const int renderedHudHeight =
-        sharedHudReady
-            ? kHudFrameHeight
-            : kHudHeight;
-
-    if (drawWidth <
-            kHudWidth +
-                kHudMargin * 2 ||
-        drawHeight <
-            renderedHudHeight +
-                kHudMargin * 2) {
+    const FrameSize sourceSize = sharedHudReady
+        ? g_frameSize : FrameSize{kHudWidth, kHudHeight};
+    const FrameSize drawSize = FitHudFrame(
+        sourceSize.width, sourceSize.height,
+        drawWidth - kHudMargin * 2, drawHeight - kHudMargin * 2);
+    if (drawSize.width <= 0 || drawSize.height <= 0)
         return;
-    }
     SetDrawStage(DrawStageViewportReady);
 
     const std::uint32_t packedPlacementStatus =
@@ -3049,31 +2984,14 @@ void DrawStaticHud(HDC dc)
         locationCode == 2u ||
         locationCode == 3u;
 
-    const GLfloat leftPx =
-        anchorRight
-            ? static_cast<GLfloat>(
-                  drawWidth -
-                  kHudWidth -
-                  kHudMargin)
-            : static_cast<GLfloat>(
-                  kHudMargin);
-    const GLfloat rightPx =
-        leftPx +
-        static_cast<GLfloat>(
-            kHudWidth);
-
-    const GLfloat bottomPx =
-        anchorBottom
-            ? static_cast<GLfloat>(
-                  kHudMargin)
-            : static_cast<GLfloat>(
-                  drawHeight -
-                  kHudMargin -
-                  renderedHudHeight);
-    const GLfloat topPx =
-        bottomPx +
-        static_cast<GLfloat>(
-            renderedHudHeight);
+    const GLfloat leftPx = anchorRight
+        ? static_cast<GLfloat>(drawWidth - drawSize.width - kHudMargin)
+        : static_cast<GLfloat>(kHudMargin);
+    const GLfloat rightPx = leftPx + drawSize.width;
+    const GLfloat bottomPx = anchorBottom
+        ? static_cast<GLfloat>(kHudMargin)
+        : static_cast<GLfloat>(drawHeight - kHudMargin - drawSize.height);
+    const GLfloat topPx = bottomPx + drawSize.height;
 
     const auto ndcX = [drawWidth](GLfloat px) {
         return px * 2.0f /
@@ -3091,21 +3009,18 @@ void DrawStaticHud(HDC dc)
     const GLfloat top = ndcY(topPx);
     const GLfloat bottom = ndcY(bottomPx);
 
+    const GLfloat textureRightU =
+        static_cast<GLfloat>(sourceSize.width) / kHudMaxWidth;
     const GLfloat textureBottomV =
-        sharedHudReady
-            ? 1.0f
-            : static_cast<GLfloat>(
-                  kHudHeight) /
-                  static_cast<GLfloat>(
-                      kHudFrameHeight);
+        static_cast<GLfloat>(sourceSize.height) / kHudMaxFrameHeight;
 
     const GLfloat vertices[] = {
-        left,  bottom, 0.0f, textureBottomV,
-        right, bottom, 1.0f, textureBottomV,
-        right, top,    1.0f, 0.0f,
-        left,  bottom, 0.0f, textureBottomV,
-        right, top,    1.0f, 0.0f,
-        left,  top,    0.0f, 0.0f,
+        left,  bottom, 0.0f,          textureBottomV,
+        right, bottom, textureRightU, textureBottomV,
+        right, top,    textureRightU, 0.0f,
+        left,  bottom, 0.0f,          textureBottomV,
+        right, top,    textureRightU, 0.0f,
+        left,  top,    0.0f,          0.0f,
     };
 
     GLint oldProgram = 0;
@@ -3345,7 +3260,7 @@ bool CreateHudFrameState()
     std::swprintf(
         name,
         sizeof(name) / sizeof(name[0]),
-        L"Local\\ClatashaHUD_FRAME_%lu",
+        kHudFrameMappingName,
         GetCurrentProcessId());
 
     g_frameMapping = CreateFileMappingW(
@@ -3372,21 +3287,7 @@ bool CreateHudFrameState()
         return false;
     }
 
-    ZeroMemory(
-        g_frameShared,
-        sizeof(HudFrameShared));
-    g_frameShared->magic =
-        kHudFrameMagic;
-    g_frameShared->version =
-        kHudFrameVersion;
-    g_frameShared->pid =
-        GetCurrentProcessId();
-    g_frameShared->width =
-        kHudWidth;
-    g_frameShared->height =
-        kHudFrameHeight;
-    g_frameShared->stride =
-        kHudFrameStride;
+    InitializeHudFrame(g_frameShared, GetCurrentProcessId());
 
     return true;
 }

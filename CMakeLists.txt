@@ -37,6 +37,7 @@ target_sources(
     src/plugin-main.cpp
     src/hud-window.cpp
     src/hud-window.hpp
+    src/hud-frame-layout.hpp
     src/input-hud-window.cpp
     src/input-hud-window.hpp
     resources.qrc
@@ -89,4 +90,11 @@ if(WIN32)
     TARGETS clatasha-d3d11-present-hook
     RUNTIME DESTINATION "${CMAKE_PROJECT_NAME}/data"
   )
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(clatasha-hud-frame-layout-test tests/hud-frame-layout-test.cpp)
+  target_compile_features(clatasha-hud-frame-layout-test PRIVATE cxx_std_17)
+  add_test(NAME hud-frame-layout COMMAND clatasha-hud-frame-layout-test)
 endif()

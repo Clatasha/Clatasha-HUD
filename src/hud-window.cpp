@@ -37,11 +37,8 @@
 #endif
 
 namespace {
-constexpr int kHudWidth = 145;
-constexpr int kHudHeight = 52;
-constexpr int kRecordingWarningHeight = 28;
-constexpr int kHudSurfaceHeight =
-    kHudHeight + kRecordingWarningHeight;
+using namespace ClatashaHudFrame;
+constexpr int kHudSurfaceHeight = kHudFrameHeight;
 constexpr int kScreenMargin = 12;
 constexpr qint64 kRecordingWarningDurationMs = 3000;
 constexpr qint64 kRecordingWarningSlideMs = 300;
@@ -75,24 +72,6 @@ struct alignas(8) OpenGlPresentSharedTransport {
     volatile LONG liveAudioLevelsAck;
     volatile LONG liveHudStatus;
     volatile LONG liveHudStatusAck;
-};
-
-constexpr std::uint32_t kHudFrameMagic = 0x52464843; // CHFR
-constexpr std::uint32_t kHudFrameVersion = 3;
-constexpr int kHudFrameStride = kHudWidth * 4;
-constexpr int kHudFrameBytes =
-    kHudFrameStride * kHudSurfaceHeight;
-
-struct alignas(8) HudFrameShared {
-    std::uint32_t magic;
-    std::uint32_t version;
-    std::uint32_t pid;
-    std::uint32_t width;
-    std::uint32_t height;
-    std::uint32_t stride;
-    volatile LONG sequence;
-    volatile LONG activeIndex;
-    std::uint8_t pixels[2][kHudFrameBytes];
 };
 
 void PublishOpenGlLiveState(quint32 pid,
@@ -239,13 +218,14 @@ void PublishOpenGlLiveState(quint32 pid,
     CloseHandle(mapping);
 }
 
-void PublishHudFrame(quint32 pid, QWidget *widget)
+template<typename Paint>
+void PublishHudFrame(quint32 pid, int scalePercent, Paint paint)
 {
-    if (pid == 0 || !widget)
+    if (pid == 0)
         return;
 
     wchar_t name[96] = {};
-    swprintf_s(name, L"Local\\ClatashaHUD_FRAME_%u", pid);
+    swprintf_s(name, kHudFrameMappingName, static_cast<unsigned long>(pid));
 
     HANDLE mapping = OpenFileMappingW(
         FILE_MAP_READ | FILE_MAP_WRITE,
@@ -269,50 +249,37 @@ void PublishHudFrame(quint32 pid, QWidget *widget)
 
     if (shared->magic == kHudFrameMagic &&
         shared->version == kHudFrameVersion &&
-        shared->pid == pid &&
-        shared->width == kHudWidth &&
-        shared->height == kHudSurfaceHeight &&
-        shared->stride == kHudFrameStride) {
-        // Match Qt/Windows translucent-window composition explicitly:
-        // publish premultiplied RGBA so injected renderers can use
-        // ONE, INV_SRC_ALPHA without reinterpreting semi-transparent pixels.
-        QImage frame(
-            kHudWidth,
-            kHudSurfaceHeight,
-            QImage::Format_RGBA8888_Premultiplied);
+        shared->pid == pid) {
+        // Draw at the selected native resolution. Qt text and meter geometry
+        // remain sharp instead of enlarging a 145-pixel screenshot.
+        const int width = ScaledHudDimension(kHudWidth, scalePercent);
+        const int height = ScaledHudDimension(kHudSurfaceHeight, scalePercent);
+        const int stride = width * 4;
+        QImage frame(width, height, QImage::Format_RGBA8888_Premultiplied);
+        if (frame.isNull()) {
+            UnmapViewOfFile(shared);
+            CloseHandle(mapping);
+            return;
+        }
         frame.fill(Qt::transparent);
-
         QPainter painter(&frame);
-        widget->render(
-            &painter,
-            QPoint(),
-            QRegion(),
-            QWidget::DrawWindowBackground |
-                QWidget::DrawChildren);
+        paint(painter, width, height);
         painter.end();
 
-        LONG begin =
-            InterlockedIncrement(&shared->sequence);
+        LONG begin = InterlockedIncrement(&shared->sequence);
         if ((begin & 1) == 0)
             begin = InterlockedIncrement(&shared->sequence);
 
         const LONG current =
-            InterlockedCompareExchange(
-                &shared->activeIndex,
-                0,
-                0) &
-            1;
+            InterlockedCompareExchange(&shared->activeIndex, 0, 0) & 1;
         const LONG next = current ^ 1;
 
-        for (int y = 0;
-             y < kHudSurfaceHeight;
-             ++y) {
-            std::memcpy(
-                shared->pixels[next] +
-                    static_cast<size_t>(y) *
-                        kHudFrameStride,
-                frame.constScanLine(y),
-                kHudFrameStride);
+        shared->width = static_cast<std::uint32_t>(width);
+        shared->height = static_cast<std::uint32_t>(height);
+        shared->stride = static_cast<std::uint32_t>(stride);
+        for (int y = 0; y < height; ++y) {
+            std::memcpy(shared->pixels[next] + static_cast<size_t>(y) * stride,
+                        frame.constScanLine(y), stride);
         }
 
         MemoryBarrier();
@@ -432,6 +399,7 @@ ClatashaHudWindow::ClatashaHudWindow(QWidget *parent) : QWidget(parent)
 #endif
 
     loadSettings();
+    resizeHud();
     loadLogo();
     setWindowOpacity(1.0);
 
@@ -505,6 +473,7 @@ void ClatashaHudWindow::loadSettings()
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSettings settings(path, QSettings::IniFormat);
     opacityPercent_ = qBound(10, settings.value(QStringLiteral("hud/opacity"), 50).toInt(), 100);
+    scalePercent_ = ClampHudScale(settings.value(QStringLiteral("hud/scalePercent"), kHudDefaultScale).toInt());
     location_ = settings.value(QStringLiteral("hud/location"), QStringLiteral("top-right")).toString();
     recordingVisibilityWarningsEnabled_ =
         settings.value(
@@ -524,6 +493,7 @@ void ClatashaHudWindow::saveSettings() const
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSettings settings(path, QSettings::IniFormat);
     settings.setValue(QStringLiteral("hud/opacity"), opacityPercent_);
+    settings.setValue(QStringLiteral("hud/scalePercent"), scalePercent_);
     settings.setValue(QStringLiteral("hud/location"), location_);
     settings.setValue(
         QStringLiteral("hud/recordingVisibilityWarnings"),
@@ -1130,6 +1100,23 @@ void ClatashaHudWindow::setOpacityPercent(int value)
     update();
 }
 
+void ClatashaHudWindow::resizeHud()
+{
+    setFixedSize(ScaledHudDimension(kHudWidth, scalePercent_),
+                 ScaledHudDimension(kHudSurfaceHeight, scalePercent_));
+}
+
+void ClatashaHudWindow::setScalePercent(int value)
+{
+    const int next = ClampHudScale(value);
+    if (scalePercent_ == next)
+        return;
+    scalePercent_ = next;
+    resizeHud();
+    positionHud();
+    update();
+}
+
 void ClatashaHudWindow::setRecordingVisibilityWarningsEnabled(
     bool enabled)
 {
@@ -1297,37 +1284,27 @@ void ClatashaHudWindow::positionHud()
     const bool bottom =
         location_.startsWith(
             QStringLiteral("bottom"));
-    const int baseOffsetY =
-        bottom
-            ? kRecordingWarningHeight
-            : 0;
+    const int surfaceWidth = width();
+    const int surfaceHeight = height();
 
     int x =
         area.left() +
         kScreenMargin;
     int y =
         area.top() +
-        kScreenMargin -
-        baseOffsetY;
+        kScreenMargin;
 
     if (location_.endsWith(
             QStringLiteral("right"))) {
         x =
             area.right() -
-            kHudWidth -
+            surfaceWidth -
             kScreenMargin +
             1;
     }
 
     if (bottom) {
-        const int baseTop =
-            area.bottom() -
-            kHudHeight -
-            kScreenMargin +
-            1;
-        y =
-            baseTop -
-            baseOffsetY;
+        y = area.bottom() - surfaceHeight - kScreenMargin + 1;
     }
 
     move(x, y);
@@ -1546,9 +1523,10 @@ void ClatashaHudWindow::refresh()
                   : location_ == QStringLiteral("bottom-left")
                         ? 2
                         : 3);
-    PublishHudFrame(
-        trackedGamePid_,
-        this);
+    PublishHudFrame(trackedGamePid_, scalePercent_,
+                    [this](QPainter &p, int width, int height) {
+                        paintHud(p, width, height);
+                    });
 #endif
 
     if (++fpsStateRefreshTicks_ >= 2) {
@@ -1664,6 +1642,14 @@ void ClatashaHudWindow::refresh()
 void ClatashaHudWindow::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
+    paintHud(p, width(), height());
+}
+
+void ClatashaHudWindow::paintHud(QPainter &p, int surfaceWidth, int surfaceHeight)
+{
+    p.save();
+    p.scale(static_cast<qreal>(surfaceWidth) / kHudWidth,
+            static_cast<qreal>(surfaceHeight) / kHudSurfaceHeight);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
@@ -1916,4 +1902,5 @@ void ClatashaHudWindow::paintEvent(QPaintEvent *)
 
         p.restore();
     }
+    p.restore();
 }

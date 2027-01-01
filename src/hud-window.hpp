@@ -13,12 +13,17 @@
 #include <obs.h>
 #include <obs-audio-controls.h>
 
+#include "hud-frame-layout.hpp"
+
+class QPainter;
+
 class ClatashaHudWindow final : public QWidget {
 public:
     explicit ClatashaHudWindow(QWidget *parent = nullptr);
     ~ClatashaHudWindow() override;
 
     int opacityPercent() const { return opacityPercent_; }
+    int scalePercent() const { return scalePercent_; }
     QString location() const { return location_; }
     bool recordingVisibilityWarningsEnabled() const
     {
@@ -28,6 +33,7 @@ public:
     const QPixmap &logoPixmap() const { return logo_; }
 
     void setOpacityPercent(int value);
+    void setScalePercent(int value);
     void setLocation(const QString &location);
     void setRecordingVisibilityWarningsEnabled(bool enabled);
     void setShowOnStartup(bool show) { showOnStartup_ = show; }
@@ -41,6 +47,8 @@ protected:
 
 private:
     void refresh();
+    void paintHud(QPainter &p, int surfaceWidth, int surfaceHeight);
+    void resizeHud();
     void refreshAudioSources();
     void attachDesktopSource(obs_source_t *source);
     void attachMicSource(obs_source_t *source);
@@ -138,6 +146,7 @@ private:
     int replayShimmerTicks_ = 0;
     int audioRefreshTicks_ = 0;
     int opacityPercent_ = 50;
+    int scalePercent_ = ClatashaHudFrame::kHudDefaultScale;
     QString location_ = QStringLiteral("top-right");
     bool recordingVisibilityWarningsEnabled_ = true;
     bool showOnStartup_ = true;

@@ -3735,6 +3735,7 @@ static void show_settings()
     ensure_hud();
 
     const int originalOpacity = g_hud->opacityPercent();
+    int appliedHudScale = g_hud->scalePercent();
     const QString originalLocation = g_hud->location();
     const bool originalRecordingWarnings =
         g_hud->recordingVisibilityWarningsEnabled();
@@ -3818,6 +3819,23 @@ static void show_settings()
     opacityLayout->addWidget(opacitySlider, 1);
     opacityLayout->addWidget(opacityValue);
 
+    auto *scaleSlider = new QSlider(Qt::Horizontal, hudTab);
+    scaleSlider->setRange(ClatashaHudFrame::kHudMinScale, ClatashaHudFrame::kHudMaxScale);
+    scaleSlider->setSingleStep(5);
+    scaleSlider->setPageStep(25);
+    scaleSlider->setValue(appliedHudScale);
+    scaleSlider->setToolTip(QStringLiteral(
+        "Scale the status HUD for your display. 100% is the original size."));
+    scaleSlider->setAccessibleName(QStringLiteral("Status HUD scale"));
+
+    auto *scaleValue = new QLabel(QStringLiteral("%1%").arg(appliedHudScale), hudTab);
+    scaleValue->setMinimumWidth(scaleValue->fontMetrics().horizontalAdvance(QStringLiteral("300%")));
+    auto *scaleRow = new QWidget(hudTab);
+    auto *scaleLayout = new QHBoxLayout(scaleRow);
+    scaleLayout->setContentsMargins(0, 0, 0, 0);
+    scaleLayout->addWidget(scaleSlider, 1);
+    scaleLayout->addWidget(scaleValue);
+
     auto *locationBox = new QComboBox(hudTab);
     locationBox->addItem(QStringLiteral("Top Right"), QStringLiteral("top-right"));
     locationBox->addItem(QStringLiteral("Top Left"), QStringLiteral("top-left"));
@@ -3842,6 +3860,7 @@ static void show_settings()
     hudForm->setContentsMargins(18, 22, 18, 18);
     hudForm->setSpacing(12);
     hudForm->addRow(QStringLiteral("Opacity"), opacityRow);
+    hudForm->addRow(QStringLiteral("HUD scale"), scaleRow);
     hudForm->addRow(QStringLiteral("HUD location"), locationBox);
     hudForm->addRow(
         QStringLiteral("Recording warning"),
@@ -4085,7 +4104,7 @@ static void show_settings()
         QStringLiteral("Visual controls for Clatasha HUD."),
         QStringLiteral(
             "The current compact HUD uses Clatasha's dark interface. "
-            "HUD opacity and screen-corner placement are available on the <b>HUD</b> page. "
+            "HUD scale, opacity and screen-corner placement are available on the <b>HUD</b> page. "
             "This page is ready for future theme and visual options."));
 
     auto *hotkeysPage = new QWidget(pages);
@@ -6102,7 +6121,9 @@ static void show_settings()
         g_hud->setRecordingVisibilityWarningsEnabled(
             recordingWarnings->isChecked());
         g_hud->setShowOnStartup(showOnStartup->isChecked());
+        g_hud->setScalePercent(scaleSlider->value());
         g_hud->saveSettings();
+        appliedHudScale = g_hud->scalePercent();
 
         if (g_inputHud) {
             g_inputHud->setEnabled(
@@ -6173,6 +6194,11 @@ static void show_settings()
     QObject::connect(opacitySlider, &QSlider::valueChanged, [&](int value) {
         opacityValue->setText(QStringLiteral("%1%").arg(value));
         g_hud->setOpacityPercent(value);
+    });
+
+    QObject::connect(scaleSlider, &QSlider::valueChanged, [&](int value) {
+        scaleValue->setText(QStringLiteral("%1%").arg(value));
+        g_hud->setScalePercent(value);
     });
 
     QObject::connect(locationBox, QOverload<int>::of(&QComboBox::currentIndexChanged), [&](int) {
@@ -6257,6 +6283,7 @@ static void show_settings()
 
     if (dialog.exec() != QDialog::Accepted) {
         g_hud->setOpacityPercent(originalOpacity);
+        g_hud->setScalePercent(appliedHudScale);
         g_hud->setLocation(originalLocation);
         g_hud->setRecordingVisibilityWarningsEnabled(
             originalRecordingWarnings);
