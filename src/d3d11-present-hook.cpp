@@ -15,22 +15,14 @@
 #include <cstring>
 #include <vector>
 
+#include "hud-frame-layout.hpp"
+
 namespace {
 
 constexpr std::uint32_t kSharedMagic = 0x4C474F43;
 constexpr std::uint32_t kSharedVersion = 6;
-constexpr std::uint32_t kFrameMagic = 0x52464843; // CHFR
-constexpr std::uint32_t kFrameVersion = 3;
-
-constexpr int kHudWidth = 145;
-constexpr int kHudHeight = 52;
-constexpr int kRecordingWarningHeight = 28;
-constexpr int kHudFrameHeight =
-    kHudHeight + kRecordingWarningHeight;
+using namespace ClatashaHudFrame;
 constexpr int kHudMargin = 12;
-constexpr int kHudStride = kHudWidth * 4;
-constexpr int kHudFrameBytes =
-    kHudStride * kHudFrameHeight;
 constexpr std::uint32_t kHudStatusLocationShift = 30;
 constexpr std::uint32_t kHudStatusLocationMask = 0x3u;
 
@@ -71,18 +63,6 @@ struct alignas(8) PresentShared {
     volatile LONG liveHudStatusAck;
 };
 
-struct alignas(8) HudFrameShared {
-    std::uint32_t magic;
-    std::uint32_t version;
-    std::uint32_t pid;
-    std::uint32_t width;
-    std::uint32_t height;
-    std::uint32_t stride;
-    volatile LONG sequence;
-    volatile LONG activeIndex;
-    std::uint8_t pixels[2][kHudFrameBytes];
-};
-
 struct HudVertex {
     float x;
     float y;
@@ -120,8 +100,9 @@ ID3D11ShaderResourceView *g_hudSrv = nullptr;
 UINT g_backBufferWidth = 0;
 UINT g_backBufferHeight = 0;
 LONG g_lastFrameSequence = -1;
+FrameSize g_frameSize{kHudWidth, kHudFrameHeight};
 std::vector<std::uint8_t> g_frameScratch(
-    static_cast<size_t>(kHudFrameBytes));
+    static_cast<size_t>(kHudMaxFrameBytes));
 
 thread_local bool g_insidePresent = false;
 
@@ -191,7 +172,7 @@ bool CreateMappings()
     wchar_t frameName[96] = {};
     swprintf_s(
         frameName,
-        L"Local\\ClatashaHUD_FRAME_%lu",
+        kHudFrameMappingName,
         pid);
 
     g_frameMapping = CreateFileMappingW(
@@ -215,15 +196,7 @@ bool CreateMappings()
     if (!g_frameShared)
         return false;
 
-    ZeroMemory(
-        g_frameShared,
-        sizeof(HudFrameShared));
-    g_frameShared->magic = kFrameMagic;
-    g_frameShared->version = kFrameVersion;
-    g_frameShared->pid = pid;
-    g_frameShared->width = kHudWidth;
-    g_frameShared->height = kHudFrameHeight;
-    g_frameShared->stride = kHudStride;
+    InitializeHudFrame(g_frameShared, pid);
 
     return true;
 }
@@ -269,6 +242,7 @@ void ReleaseRendererResources()
     g_backBufferWidth = 0;
     g_backBufferHeight = 0;
     g_lastFrameSequence = -1;
+    g_frameSize = {kHudWidth, kHudFrameHeight};
 }
 
 bool CompileShader(
@@ -483,9 +457,9 @@ bool CreatePipeline()
         return false;
 
     D3D11_TEXTURE2D_DESC textureDesc{};
-    textureDesc.Width = kHudWidth;
-    textureDesc.Height =
-        kHudFrameHeight;
+    // Allocate once; each update uploads only the active frame rectangle.
+    textureDesc.Width = kHudMaxWidth;
+    textureDesc.Height = kHudMaxFrameHeight;
     textureDesc.MipLevels = 1;
     textureDesc.ArraySize = 1;
     textureDesc.Format =
@@ -585,13 +559,8 @@ bool EnsureBackBuffer(
     backBuffer->Release();
 
     return g_rtv &&
-           g_backBufferWidth >=
-               static_cast<UINT>(
-                   kHudWidth + kHudMargin * 2) &&
-           g_backBufferHeight >=
-               static_cast<UINT>(
-                   kHudFrameHeight +
-                   kHudMargin * 2);
+           g_backBufferWidth > static_cast<UINT>(kHudMargin * 2) &&
+           g_backBufferHeight > static_cast<UINT>(kHudMargin * 2);
 }
 
 bool UpdateHudFrameTexture()
@@ -602,42 +571,13 @@ bool UpdateHudFrameTexture()
         return false;
     }
 
-    const LONG sequenceBefore =
-        InterlockedCompareExchange(
-            &g_frameShared->sequence,
-            0,
-            0);
-    if (sequenceBefore <= 0 ||
-        (sequenceBefore & 1) != 0) {
-        return g_lastFrameSequence > 0;
+    FrameSize nextSize{};
+    LONG nextSequence = 0;
+    if (!ReadHudFrame(g_frameShared, g_lastFrameSequence,
+                      g_frameScratch.data(), nextSize, nextSequence)) {
+        return g_lastFrameSequence != -1;
     }
-
-    if (sequenceBefore == g_lastFrameSequence)
-        return true;
-
-    const LONG activeIndex =
-        InterlockedCompareExchange(
-            &g_frameShared->activeIndex,
-            0,
-            0) &
-        1;
-
-    std::memcpy(
-        g_frameScratch.data(),
-        g_frameShared->pixels[activeIndex],
-        kHudFrameBytes);
-
-    MemoryBarrier();
-
-    const LONG sequenceAfter =
-        InterlockedCompareExchange(
-            &g_frameShared->sequence,
-            0,
-            0);
-    if (sequenceAfter != sequenceBefore ||
-        (sequenceAfter & 1) != 0) {
-        return g_lastFrameSequence > 0;
-    }
+    const int stride = nextSize.width * 4;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(
@@ -650,24 +590,17 @@ bool UpdateHudFrameTexture()
         return false;
     }
 
-    for (int y = 0;
-         y < kHudFrameHeight;
-         ++y) {
+    for (int y = 0; y < nextSize.height; ++y) {
         std::memcpy(
-            static_cast<std::uint8_t *>(
-                mapped.pData) +
-                static_cast<size_t>(y) *
-                    mapped.RowPitch,
-            g_frameScratch.data() +
-                static_cast<size_t>(y) *
-                    kHudStride,
-            kHudStride);
+            static_cast<std::uint8_t *>(mapped.pData) +
+                static_cast<size_t>(y) * mapped.RowPitch,
+            g_frameScratch.data() + static_cast<size_t>(y) * stride,
+            stride);
     }
 
-    g_context->Unmap(
-        g_hudTexture,
-        0);
-    g_lastFrameSequence = sequenceAfter;
+    g_context->Unmap(g_hudTexture, 0);
+    g_frameSize = nextSize;
+    g_lastFrameSequence = nextSequence;
     return true;
 }
 
@@ -801,33 +734,25 @@ void DrawHud(
         locationCode == 2u ||
         locationCode == 3u;
 
-    const float leftPx =
-        anchorRight
-            ? width -
-                  static_cast<float>(
-                      kHudWidth) -
-                  static_cast<float>(
-                      kHudMargin)
-            : static_cast<float>(
-                  kHudMargin);
-    const float rightPx =
-        leftPx +
-        static_cast<float>(
-            kHudWidth);
+    const FrameSize drawSize = FitHudFrame(
+        g_frameSize.width, g_frameSize.height,
+        static_cast<int>(g_backBufferWidth) - kHudMargin * 2,
+        static_cast<int>(g_backBufferHeight) - kHudMargin * 2);
+    if (drawSize.width <= 0 || drawSize.height <= 0)
+        return;
 
-    const float topPx =
-        anchorBottom
-            ? height -
-                  static_cast<float>(
-                      kHudFrameHeight) -
-                  static_cast<float>(
-                      kHudMargin)
-            : static_cast<float>(
-                  kHudMargin);
-    const float bottomPx =
-        topPx +
-        static_cast<float>(
-            kHudFrameHeight);
+    const float leftPx = anchorRight
+        ? width - drawSize.width - kHudMargin
+        : static_cast<float>(kHudMargin);
+    const float rightPx = leftPx + drawSize.width;
+    const float topPx = anchorBottom
+        ? height - drawSize.height - kHudMargin
+        : static_cast<float>(kHudMargin);
+    const float bottomPx = topPx + drawSize.height;
+
+    // Sample only the populated rectangle of the preallocated texture.
+    const float textureRightU = static_cast<float>(g_frameSize.width) / kHudMaxWidth;
+    const float textureBottomV = static_cast<float>(g_frameSize.height) / kHudMaxFrameHeight;
 
     const auto ndcX =
         [width](float px) {
@@ -843,30 +768,30 @@ void DrawHud(
             ndcX(leftPx),
             ndcY(bottomPx),
             0.0f,
-            1.0f,
+            textureBottomV,
         },
         {
             ndcX(rightPx),
             ndcY(bottomPx),
-            1.0f,
-            1.0f,
+            textureRightU,
+            textureBottomV,
         },
         {
             ndcX(rightPx),
             ndcY(topPx),
-            1.0f,
+            textureRightU,
             0.0f,
         },
         {
             ndcX(leftPx),
             ndcY(bottomPx),
             0.0f,
-            1.0f,
+            textureBottomV,
         },
         {
             ndcX(rightPx),
             ndcY(topPx),
-            1.0f,
+            textureRightU,
             0.0f,
         },
         {

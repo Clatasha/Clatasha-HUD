@@ -18,7 +18,8 @@ The plugin runs inside OBS Studio. It does not require a separate Python process
 
 ### Compact local HUD
 
-- 145 × 52 frameless, always-on-top, click-through HUD.
+- 145 × 52 at 100% scale, frameless, always-on-top, click-through HUD.
+- Adjustable **HUD scale** (75%–300%) in Clatasha HUD Settings → HUD, with live preview and saved size for desktop and supported fullscreen game overlays. The default remains 100%.
 - Actual foreground game/application FPS through the Clatasha DXGI ETW helper.
 - OBS renderer FPS shown beside the game FPS.
 - Game FPS is blue while idle and red while recording or streaming.
@@ -148,7 +149,7 @@ C:\Program Files\obs-studio\data\obs-plugins\clatasha-hud\clatasha-d3d11-present
 C:\Program Files\obs-studio\data\obs-plugins\clatasha-hud\locale\en-US.ini
 ```
 
-Restart OBS and open the Clatasha HUD controls from the **Tools** menu.
+Restart OBS and open the Clatasha HUD controls from the **Tools** menu. When upgrading, also restart any running games so they load the matching present-hook DLLs.
 
 ## Building from source
 

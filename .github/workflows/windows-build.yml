@@ -21,6 +21,9 @@ jobs:
       - name: Build
         run: cmake --build --preset windows-x64
 
+      - name: Test HUD frame layout and shared transport
+        run: ctest --test-dir build_x64 -C RelWithDebInfo --output-on-failure
+
       - name: Install staging files
         run: cmake --install build_x64 --config RelWithDebInfo --prefix package
 
